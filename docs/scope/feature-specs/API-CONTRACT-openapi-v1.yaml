@@ -1,0 +1,1901 @@
+openapi: 3.1.0
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CONTRATO ÚNICO DE API · KTANA PF "Seu time de vida" · MVP (Fatia 1)
+# ------------------------------------------------------------------------------
+# Fase GSD: gate FASE 1.5 → FASE 5 · reconciliação front↔back (documento, não código).
+# Autor: Engenheiro Backend Sênior · Data: 2026-07-05 · Branch: docs/pf-spec-ensemble
+# Fontes reconciliadas (anti-alucinação · cada campo rastreável):
+#   - FS-BACKEND-v1.md  (E1..E7 · ~31 operações · 16 entidades Prisma)
+#   - FS-FRONTEND-v1.md §1.6 (mapa de rotas que o front consome)
+#   - REVISAO-CTO-FEATURESPECS-v1.md (27 findings · 8 P0 · 14 P1)
+#   - REGRAS-DE-NEGOCIO-v1.md (RN-001..RN-095)
+#   - FS-SECURITY-v1.md (SEC-P0-1..12 · matriz §2 · AT-3)
+# Objetivo: eliminar a divergência de contrato. Um engenheiro constrói front E back
+#   a partir DESTE arquivo sem alucinar shape nem 404 em runtime.
+# Convenção de rastreabilidade: cada operação cita FS-BACKEND E?.? / FS-FRONTEND §? /
+#   RN-??? / finding CTO F-??. Decisões marcadas [DECISÃO].
+# ══════════════════════════════════════════════════════════════════════════════
+
+info:
+  title: KTANA PF API — MVP Fatia 1
+  version: 1.0.0-mvp
+  description: >
+    Contrato reconciliado front↔back do MVP. Resolve os 8 P0 do CTO
+    (F-01,02,04,05,06,07,10,11) e os P1 de shape/schema. Todas as respostas
+    seguem o envelope de erro genérico (§0.2 do FS-BACKEND); nenhum campo vaza
+    passwordHash, DEK/keyRef, tokens OAuth, WHATSAPP_WEBHOOK_TOKEN ou IDs internos
+    de instância Evolution (RN-080).
+  contact:
+    name: DPO KTANA
+    email: dpo@ktana.ai
+
+servers:
+  - url: https://app.ktana.ai
+    description: Produção (BFF Next.js Route Handlers → NestJS VPS 217, injeta sessão)
+  - url: http://localhost:3000
+    description: Dev local
+
+tags:
+  - name: health
+    description: E1 · liveness/readiness (sem auth)
+  - name: auth
+    description: E2 · autenticação + sessão + recuperação de senha
+  - name: me
+    description: E2 · titular (perfil, export, delete) — LGPD
+  - name: consents
+    description: E2 · consentimento granular LGPD (art. 7/8/11)
+  - name: onboarding
+    description: E3 · onboarding conversacional Yumi + ativação
+  - name: areas
+    description: E4 · áreas de vida (allowlist 8)
+  - name: goals
+    description: E4 · metas (4DX WIG)
+  - name: habits
+    description: E4 · hábitos + check-ins + histórico (streak/weekly)
+  - name: dashboard
+    description: E4/E8 · agregado "Meu dia"
+  - name: usage
+    description: E4 · medidor de ações/plano
+  - name: connectors
+    description: E6/E7 · fontes agregadas (WhatsApp + Oura + Calendar)
+  - name: approvals
+    description: E8 · recomendações (aceitar/ignorar) — [DECISÃO] MVP mínimo
+  - name: chat
+    description: E5/E8 · chat in-app (SSE) + histórico
+  - name: activity
+    description: E8 · feed de atividade dos mentores
+  - name: whatsapp
+    description: E6 · webhook inbound + status/connect
+  - name: sources
+    description: E7 · OAuth Oura + Google Calendar
+
+# ─── Segurança default: sessão por cookie __Host-session; mutações exigem CSRF ───
+# RN-072/RN-081 · SEC-P0-2/3/12. Sobrescrito por operação onde não se aplica
+# (healthz sem auth; webhook usa HMAC; auth/* de entrada sem sessão).
+security:
+  - cookieAuth: []
+
+paths:
+
+  # ════════════════════ E1 · HEALTH ════════════════════
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness/readiness (E1.4 · sem auth)
+      description: 200 se Postgres + Redis + cérebro reachable; 503 se DB down.
+      security: []
+      responses:
+        '200':
+          description: Saudável
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: Dependência indisponível
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
+  # ════════════════════ E2 · AUTH ════════════════════
+  /api/auth/signup:
+    post:
+      tags: [auth]
+      summary: Criar conta pessoal (E2.1)
+      description: >
+        Cria Tenant(RONIN 1:1) + User(PENDING_VERIFICATION). Gate idade ≥18 (RN-094),
+        sem cartão (RN-009), zero RG/CPF (RN-093), rate-limit 5/IP/h (RN-085),
+        registro de aceite de termos (RN-088). Argon2id server-side; senha NUNCA na resposta.
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignupRequest' }
+      responses:
+        '201':
+          description: Conta criada; email de verificação disparado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignupResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }        # email já existe (genérico, anti-enumeração)
+        '422': { $ref: '#/components/responses/Unprocessable' }   # idade <18
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/verify:
+    post:
+      tags: [auth]
+      summary: Verificar email por código (E2.2)
+      description: Código 6 dígitos single-use TTL 24h. User → emailVerified=true, status=ACTIVE. RN-085.
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VerifyRequest' }
+      responses:
+        '200':
+          description: Verificado
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified]
+                properties: { verified: { type: boolean, const: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }       # token inválido/expirado (genérico)
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/verify/resend:
+    post:
+      tags: [auth]
+      summary: Reenviar código de verificação (F-01 · NOVO)
+      description: >
+        [RESOLVE F-01] Reenvio do código de email. Cooldown 60s entre reenvios,
+        lockout 24h após 5 reenvios (RN-085). Sempre 200 (não revela se conta existe).
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties: { email: { type: string, format: email } }
+      responses:
+        '200':
+          description: Reenvio aceito (genérico)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResendResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }    # cooldown 60s ou lockout
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Login (E2.3)
+      description: >
+        Emite Set-Cookie __Host-session (HttpOnly+Secure+SameSite=Lax) + cookie csrf
+        legível (double-submit). Session id regenerado (anti-fixation). Lockout
+        progressivo 5→captcha→15min (RN-085). Erro genérico (não enumera contas).
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Autenticado
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: '__Host-session=...; HttpOnly; Secure; SameSite=Lax; Path=/  (+ csrf=... legível)'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }      # email não verificado
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Logout (F-09 · NOVO)
+      description: >
+        [RESOLVE F-09] Invalida sessão server-side, limpa __Host-session,
+        audit auth.logout (E1.6 exige o evento). CSRF obrigatório.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      responses:
+        '204':
+          description: Sessão encerrada
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: '__Host-session=; Max-Age=0 (expira o cookie)'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/auth/forgot:
+    post:
+      tags: [auth]
+      summary: Solicitar reset de senha (F-01 · NOVO)
+      description: >
+        [RESOLVE F-01] Envia link de reset (TTL 15min). SEMPRE 200 (anti-enumeração,
+        RN-085) — não revela se o email existe. Front (§3.4) mostra sempre o estado success.
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties: { email: { type: string, format: email } }
+      responses:
+        '200':
+          description: Solicitação aceita (genérico — sempre)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ForgotResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/reset:
+    post:
+      tags: [auth]
+      summary: Efetivar nova senha via token (F-01 · NOVO)
+      description: >
+        [RESOLVE F-01] Consome o token do link (single-use, TTL 15min) e grava nova
+        senha (Argon2id). Invalida sessões ativas do user. RN-085.
+      security: []
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResetRequest' }
+      responses:
+        '200':
+          description: Senha alterada
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reset]
+                properties: { reset: { type: boolean, const: true } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }       # token inválido/expirado
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  # ════════════════════ E2 · ME (LGPD) ════════════════════
+  /api/me:
+    get:
+      tags: [me]
+      summary: Perfil do titular (E2.4)
+      description: user da sessão (RN-072). NUNCA passwordHash; phoneE164 mascarado.
+      responses:
+        '200':
+          description: Perfil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    delete:
+      tags: [me]
+      summary: Hard delete do titular (E2.7 · RN-054)
+      description: >
+        Exige CSRF + reautenticação (step-up). Enfileira hard delete em cascata
+        (HealthRecord blobs + memória do agente). User.status=DELETED. Audit data.delete.
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/StepUpHeader' }
+      responses:
+        '202':
+          description: Exclusão enfileirada
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties: { status: { type: string, const: DELETION_QUEUED } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }      # CSRF ou step-up ausente/ inválido
+
+  /api/me/export:
+    get:
+      tags: [me]
+      summary: Export de portabilidade (E2.7 · RN-054)
+      description: >
+        [RESOLVE F-18/P1] Dado igualmente sensível ao delete → exige step-up re-auth
+        + rate-limit + audit data.export. Retorna link expirável de download assíncrono
+        (não inline) para reduzir vetor de exfiltração com sessão roubada.
+      parameters:
+        - { $ref: '#/components/parameters/StepUpHeader' }
+      responses:
+        '202':
+          description: Export gerado; entrega por link expirável
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportResponse' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  # ════════════════════ E2 · CONSENTS ════════════════════
+  /api/consents:
+    get:
+      tags: [consents]
+      summary: Listar consentimentos do titular (E2.5)
+      responses:
+        '200':
+          description: Consentimentos
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [consents]
+                properties:
+                  consents:
+                    type: array
+                    items: { $ref: '#/components/schemas/Consent' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [consents]
+      summary: Registrar/grant de consentimento (E2.5)
+      description: >
+        [RESOLVE F-15] legalBasis é OPCIONAL no payload; se ausente, derivado
+        server-side por scope (HEALTH_* / WHATSAPP → CONSENTIMENTO art.11;
+        TERMS_BASIC / CALENDAR_GOOGLE → EXECUCAO_CONTRATO). Cada grant/revoke é
+        registro individual (RN-049). Audit consent.granted.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConsentCreateRequest' }
+      responses:
+        '201':
+          description: Consentimento registrado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsentCreateResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }  # scope fora do enum MVP
+
+  /api/consents/{scope}/revoke:
+    post:
+      tags: [consents]
+      summary: Revogar consentimento (E2.5 · RN-051)
+      description: Seta revokedAt=now(); corta ingestão em tempo real. Audit consent.revoked.
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - name: scope
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ConsentScope' }
+      responses:
+        '204': { description: Revogado }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ════════════════════ E3 · ONBOARDING ════════════════════
+  /api/onboarding/message:
+    post:
+      tags: [onboarding]
+      summary: Turno do onboarding conversacional Yumi (E3.1)
+      description: >
+        Model haiku (RN-084). Termos = 1ª msg; nenhum dado antes do aceite (RN-087).
+        Micro-consent de saúde inline (RN-089). ≤8 opções (RN-090). Texto do usuário
+        entra como bloco delimitado (SEC-P0-11).
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OnboardingMessageRequest' }
+      responses:
+        '200':
+          description: Próxima fala + estado do step
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnboardingMessageResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }  # dado antes do aceite de termos
+        '451': { $ref: '#/components/responses/ConsentRequired' } # relato de saúde sem consent
+
+  /api/onboarding/state:
+    get:
+      tags: [onboarding]
+      summary: Rehidratar estado do onboarding (F-02 · NOVO)
+      description: >
+        [RESOLVE F-02] Recarregar no meio do onboarding NÃO perde estado. Retorna o
+        step atual + dados coletados + sessionId. Se não há onboarding em curso → started=false.
+      responses:
+        '200':
+          description: Estado atual do onboarding
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnboardingState' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/onboarding/summary:
+    get:
+      tags: [onboarding]
+      summary: Resumo para a tela de review/ativação (F-02 · NOVO)
+      description: >
+        [RESOLVE F-02 + F-26] Fonte de dados da tela review (§3.6): plano REAL (RN-013 —
+        corrige "RONIN R$97" fixo), áreas escolhidas + mentores + especialistas,
+        consents obrigatórios pendentes para o gate de ativação.
+      responses:
+        '200':
+          description: Resumo de ativação
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OnboardingSummary' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/onboarding/consent:
+    post:
+      tags: [onboarding]
+      summary: Aceite de termos no onboarding (F-03 · alias)
+      description: >
+        [RESOLVE F-03] Alias fino que delega a POST /api/consents com scope=TERMS_BASIC
+        (camada 0, RN-088). Existe para bater com o §1.6 do front sem duplicar lógica.
+        Persiste user_id + versão + textHash + ts. Uma verdade só: mesma tabela Consent.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OnboardingConsentRequest' }
+      responses:
+        '201':
+          description: Termos aceitos e registrados
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsentCreateResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/onboarding/activate:
+    post:
+      tags: [onboarding]
+      summary: Ativar o time (gate) (E3.2 · split ADR-CTO G4)
+      description: >
+        Cria 1-3 LifeArea(active) + Mentor(1:1) + Specialist + Consent + agenda PENDING
+        do 1º check-in (disparo real = scheduler M5). Gate: só ativa com todos os
+        consents obrigatórios (RN-092). Audit onboarding.activated.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivateRequest' }
+      responses:
+        '201':
+          description: Time ativado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActivateResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }   # área inválida / >3 / 0 / quota RONIN
+        '451': { $ref: '#/components/responses/ConsentRequired' } # consent de saúde faltando
+
+  # ════════════════════ E4 · AREAS ════════════════════
+  /api/areas:
+    get:
+      tags: [areas]
+      summary: Listar áreas do usuário (E4.1)
+      description: >
+        [RESOLVE F-10] Shape enriquecido com mentor{agentKey,name}, accent (catálogo
+        global, [DECISÃO DA-6]) e status{tone,label} que o AreaCard (§2.6) consome.
+        Arrays nunca null (RN-037).
+      responses:
+        '200':
+          description: Áreas ativas do usuário
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [areas]
+                properties:
+                  areas:
+                    type: array
+                    items: { $ref: '#/components/schemas/AreaView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [areas]
+      summary: Ativar área (E4.1)
+      description: Allowlist fixa de 8 (RN-014/015). Quota por plano (RN-002/003/004). Cria Mentor 1:1.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties: { key: { $ref: '#/components/schemas/AreaKey' } }
+      responses:
+        '201':
+          description: Área ativada + mentor criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AreaView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }   # fora da allowlist ou quota (QUOTA_EXCEEDED)
+
+  /api/areas/{key}:
+    patch:
+      tags: [areas]
+      summary: Ativar/desativar área (E4.1)
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - name: key
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/AreaKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [active]
+              properties: { active: { type: boolean } }
+      responses:
+        '200':
+          description: Área atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AreaView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }        # inexistente/outro tenant (BOLA→404)
+
+  # ════════════════════ E4 · GOALS ════════════════════
+  /api/goals:
+    get:
+      tags: [goals]
+      summary: Listar metas (E4.2)
+      description: >
+        [RESOLVE F-10] GoalCard (§2.7) precisa de JOINS: lifeArea{key,name,accent} +
+        mentor{agentKey,name} + até 3 habitsLead[] aninhados. Sem esse shape o front aluciná.
+      responses:
+        '200':
+          description: Metas do usuário (com joins)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [goals]
+                properties:
+                  goals:
+                    type: array
+                    items: { $ref: '#/components/schemas/GoalView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [goals]
+      summary: Criar meta (E4.2)
+      description: mentorId NOT NULL (RN-028 zero meta órfã). progress 0-100 (RN-029). Validação tripla.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GoalCreateRequest' }
+      responses:
+        '201':
+          description: Meta criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoalView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }   # progress fora 0-100 / meta sem mentor
+
+  /api/goals/{id}:
+    patch:
+      tags: [goals]
+      summary: Atualizar meta (E4.2)
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GoalPatchRequest' }
+      responses:
+        '200':
+          description: Meta atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoalView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [goals]
+      summary: Remover meta (E4.2)
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '204': { description: Removida }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ════════════════════ E4 · HABITS + CHECKINS + HISTORY ════════════════════
+  /api/habits:
+    get:
+      tags: [habits]
+      summary: Listar hábitos (E4.3)
+      description: >
+        [RESOLVE F-10] HabitRow (§2.8) precisa de source{label,confirmedBy} + todayStatus
+        (confirmed/pending/missed) + timeBlock (MORNING/AFTERNOON/EVENING) + streak.
+      responses:
+        '200':
+          description: Hábitos do usuário (enriquecidos)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [habits]
+                properties:
+                  habits:
+                    type: array
+                    items: { $ref: '#/components/schemas/HabitView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [habits]
+      summary: Criar hábito (E4.3)
+      description: ≤3 hábitos-lead por meta (RN-030, validado no service → 422 se exceder).
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HabitCreateRequest' }
+      responses:
+        '201':
+          description: Hábito criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HabitView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }   # 4º hábito-lead na meta
+    # (PATCH/DELETE por id abaixo)
+
+  /api/habits/{id}:
+    patch:
+      tags: [habits]
+      summary: Atualizar hábito (E4.3)
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HabitPatchRequest' }
+      responses:
+        '200':
+          description: Hábito atualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HabitView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [habits]
+      summary: Remover hábito (E4.3)
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '204': { description: Removido }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/habits/history:
+    get:
+      tags: [habits]
+      summary: Histórico de check-ins por dia + agregado semanal (F-11 · NOVO)
+      description: >
+        [RESOLVE F-11] Fonte ÚNICA de StreakCalendar (§2.13) e WeeklyBars (§2.14).
+        Retorna byDay[] (grid ~10-30 dias com tone done/partial/today) + byWeekday[]
+        (Seg-Dom, % de conclusão) + streak atual/máximo. Sem isso o grid é impossível
+        ou vira dado falso (viola RN-037). Agregado de Checkin, RLS.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: 'Início do intervalo (YYYY-MM-DD). Default: hoje-29.'
+        - name: to
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: 'Fim do intervalo. Default: hoje (tz do user).'
+        - name: habitId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+          description: Filtra por hábito; ausente = agregado de todos.
+      responses:
+        '200':
+          description: Histórico agregado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HabitHistory' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/checkins:
+    post:
+      tags: [habits]
+      summary: Registrar check-in (E4.3)
+      description: >
+        Idempotente por (habitId, dayKey, kind) → 200 com o existente; novo → 201.
+        [RESOLVE F-13] check-in sem hábito (habitId null, MORNING/EVENING de meta) é
+        idempotente por (userId, dayKey, kind) via unique parcial. streak incrementa/reseta
+        (RN-034). confirmedBySourceId grava a confirmação por fonte (RN-033).
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CheckinRequest' }
+      responses:
+        '201':
+          description: Check-in criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckinResponse' }
+        '200':
+          description: Check-in idempotente (já existia; não duplica)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CheckinResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ════════════════════ E4/E8 · DASHBOARD ════════════════════
+  /api/dashboard:
+    get:
+      tags: [dashboard]
+      summary: Agregado "Meu dia" (E4.4)
+      description: >
+        [RESOLVE F-06 + F-25] Shape ESTÁVEL (arrays nunca null, RN-037). Estende o back
+        original com areas[] {key,name,accent,status{tone,label}} (grid §3.8) e
+        recommendations[] (§2.9 / F-05). Nome cravado: /api/dashboard (remove "ou /api/day").
+      responses:
+        '200':
+          description: Agregado do dia
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '500': { $ref: '#/components/responses/Internal' }
+
+  /api/usage:
+    get:
+      tags: [usage]
+      summary: Medidor de ações do plano (E4.5 · P1)
+      description: soft-cap [ADR-CTO §2.2]. "chat" ilimitado não consome (RN-006). RN-005/007/008.
+      responses:
+        '200':
+          description: Consumo do mês corrente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Usage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '422': { $ref: '#/components/responses/Unprocessable' }   # QUOTA_EXCEEDED
+
+  # ════════════════════ E6/E7 · CONNECTORS (agregado) ════════════════════
+  /api/connectors:
+    get:
+      tags: [connectors]
+      summary: Status agregado de todas as fontes (F-04 · NOVO)
+      description: >
+        [RESOLVE F-04] Agrega WhatsApp + Oura + Google Calendar num único shape para a
+        tela connect (§3.7). Status por fonte, SEM IDs internos de instância (RN-080).
+        Uma verdade só: substitui a leitura fragmentada de /api/whatsapp/status + /api/sources.
+      responses:
+        '200':
+          description: Fontes e seus estados
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [connectors]
+                properties:
+                  connectors:
+                    type: array
+                    items: { $ref: '#/components/schemas/Connector' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/connectors/{key}/connect:
+    post:
+      tags: [connectors]
+      summary: Conectar fonte (roteia por kind) (F-04 · NOVO)
+      description: >
+        [RESOLVE F-04] key ∈ {whatsapp,oura,google_calendar}. Roteia server-side:
+        whatsapp → pairing/QR (E6.6); oura|google_calendar → OAuth init (E7.1, retorna authUrl).
+        Consent JIT (RN-056) antes de conectar fonte de saúde → 451 se ausente.
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - name: key
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ConnectorKey' }
+      responses:
+        '200':
+          description: >
+            Resultado da conexão. Para OAuth: {authUrl}. Para WhatsApp: {pairing}.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectResponse' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '451': { $ref: '#/components/responses/ConsentRequired' }
+
+  # ════════════════════ E8 · APPROVALS (recomendações) ════════════════════
+  /api/approvals/{id}:
+    post:
+      tags: [approvals]
+      summary: Aceitar/ignorar recomendação (F-05 · NOVO · [DECISÃO])
+      description: >
+        [RESOLVE F-05] [DECISÃO: opção (b) do CTO — Recommendation mínima NO MVP].
+        Racional: o front (§2.9/§3.8/§3.11) trata recomendação como núcleo e o schema já
+        modela RecStatus; cortar deixaria a seção "Recomendações" vazia. Entidade mínima:
+        status PENDING/ACCEPTED/IGNORED (RN-047). Aceitar reflete cross-canal (RN-045),
+        some da fila. Sequenciamento E8.T5 = P1 (pode ser o último a entrar; front degrada
+        com empty state se ainda não existir). PO (Mariana) confirma manter no MVP.
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { type: string, enum: [ACCEPT, IGNORE] }
+      responses:
+        '200':
+          description: Recomendação atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Recommendation' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ════════════════════ E8 · ACTIVITY ════════════════════
+  /api/activity:
+    get:
+      tags: [activity]
+      summary: Feed de atividade dos mentores (F-08 · NOVO · P1)
+      description: >
+        [RESOLVE F-08] Lê ActivityLog paginado (RLS). Espelha 100% dos proativos do
+        WhatsApp (RN-046). Envelope de paginação padrão (F-24).
+      parameters:
+        - { $ref: '#/components/parameters/CursorQuery' }
+        - { $ref: '#/components/parameters/LimitQuery' }
+      responses:
+        '200':
+          description: Página do feed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActivityPage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ════════════════════ E5/E8 · CHAT ════════════════════
+  /api/chat/{agentKey}:
+    post:
+      tags: [chat]
+      summary: Chat in-app com stream SSE (E5.7)
+      description: >
+        [RESOLVE F-23] Contrato SSE cravado. Content-Type text/event-stream. Frames:
+        `event: stage|token|done|error` com `data:` JSON (ver schema SseFrame). Heartbeat
+        `:keep-alive` a cada 15s; timeout 120s; reconexão pelo client com Last-Event-ID.
+        [RESOLVE F-17] O endpoint invoca assertConsent quando o turno revela dado de saúde
+        (RN-050/052/089 → 451) e passa a saída pelo guardrail clínico server-side (RN-061)
+        antes de emitir. Sem key LLM no client (SEC-P0-1). agentKey estável (RN-021).
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+          description: 'slug estável: "yumi" | "mentor:<uuid>" | "specialist:<uuid>" (RN-021)'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties: { text: { type: string, minLength: 1, maxLength: 4000 } }
+      responses:
+        '200':
+          description: Stream SSE de tokens
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/SseFrame' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }        # agentKey inexistente
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '451': { $ref: '#/components/responses/ConsentRequired' } # turno revela saúde sem consent
+
+  /api/chat/history:
+    get:
+      tags: [chat]
+      summary: Histórico de chat paginado (F-07 · NOVO)
+      description: >
+        [RESOLVE F-07] Aba "Histórico" (chat.html:635) + rehydrate. Lê Message por
+        AgentSession (RLS), paginado (F-24) — NUNCA localStorage (RN-081). [RESOLVE F-22]
+        produto é stateful (tabela Message); a DA §7.3 está resolvida como "stateful, pagina".
+      parameters:
+        - name: agentKey
+          in: query
+          required: true
+          schema: { type: string }
+        - { $ref: '#/components/parameters/CursorQuery' }
+        - { $ref: '#/components/parameters/LimitQuery' }
+      responses:
+        '200':
+          description: Página de mensagens (ordem cronológica desc)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatHistoryPage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  # ════════════════════ E6 · WHATSAPP ════════════════════
+  /api/webhooks/whatsapp:
+    post:
+      tags: [whatsapp]
+      summary: Inbound Evolution (E6.1)
+      description: >
+        [RESOLVE F-19 · SEC-P0-8] Autenticação NÃO por sessão: HMAC SHA-256 do corpo em
+        X-Signature-256 + X-Webhook-Timestamp + X-Webhook-Nonce (anti-replay) + IP allowlist.
+        [DECISÃO/verify F-19]: a Evolution/Baileys NÃO assina payload nativamente (histórico
+        confirmado pelo CTO). Portanto o inbound passa por um GATEWAY DE ASSINATURA próprio
+        (thin proxy no mesmo VPS Evolution): recebe o payload cru da Evolution, calcula HMAC
+        com WHATSAPP_WEBHOOK_SECRET (Vault) e injeta os 3 headers antes de repassar ao BFF.
+        O IP allowlist passa a apontar para o gateway (env-configurável, F-20 — não literal).
+        Resposta SEMPRE 200 (anti-retry-storm); assinatura inválida = 200 SEM processar.
+        Idempotência por providerMsgId (RN-044). Token NUNCA na URL.
+      security:
+        - webhookHmac: []
+      parameters:
+        - { $ref: '#/components/parameters/WebhookSignature' }
+        - { $ref: '#/components/parameters/WebhookTimestamp' }
+        - { $ref: '#/components/parameters/WebhookNonce' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Payload Evolution (formato do provider; tratado como dado opaco)
+              additionalProperties: true
+      responses:
+        '200':
+          description: Sempre 200 (processa só se assinatura válida)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [received]
+                properties: { received: { type: boolean, const: true } }
+
+  /api/whatsapp/status:
+    get:
+      tags: [whatsapp]
+      summary: Status da conexão WhatsApp (E6.6)
+      description: Sem IDs internos de instância (RN-080). Consumido também via /api/connectors (F-04).
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [connected]
+                properties:
+                  connected: { type: boolean }
+                  lastSync: { type: [string, 'null'], format: date-time }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /api/whatsapp/connect:
+    post:
+      tags: [whatsapp]
+      summary: Iniciar pareamento WhatsApp (E6.6)
+      description: Gera QR/pairing para a instância do tenant (server-side; token nunca no front). CSRF.
+      parameters: [ { $ref: '#/components/parameters/CsrfHeader' } ]
+      responses:
+        '200':
+          description: Dados de pareamento
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WhatsAppPairing' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ════════════════════ E7 · SOURCES (OAuth saúde) ════════════════════
+  /api/sources/{provider}/connect:
+    post:
+      tags: [sources]
+      summary: Iniciar OAuth de fonte de saúde (E7.1)
+      description: >
+        provider ∈ {oura,google_calendar}. Retorna authUrl (redirect OAuth server-side).
+        Gate consent (RN-050) → 451 se ausente. Tokens NUNCA no front (RN-069). CSRF.
+      parameters:
+        - { $ref: '#/components/parameters/CsrfHeader' }
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/HealthProvider' }
+      responses:
+        '200':
+          description: URL de autorização
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [authUrl]
+                properties: { authUrl: { type: string, format: uri } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '451': { $ref: '#/components/responses/ConsentRequired' }
+
+  /api/sources/{provider}/callback:
+    get:
+      tags: [sources]
+      summary: Callback OAuth (E7.1)
+      description: >
+        Troca code por token server-side, cifra at-rest por tenant, cria/atualiza Source,
+        redireciona ao app. state valida CSRF do OAuth. Token OAuth nunca no front (RN-069).
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/HealthProvider' }
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redireciona ao app (Source conectada ou status=error)
+          headers:
+            Location: { schema: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }      # state inválido / CSRF OAuth
+
+# ══════════════════════════════════════════════════════════════════════════════
+components:
+
+  # ─────────────── SECURITY SCHEMES ───────────────
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+      description: >
+        Sessão HttpOnly+Secure+SameSite=Lax. tenant_id/user_id SEMPRE da sessão
+        (RN-072, nunca de URL/query/payload). Mutações exigem também X-CSRF-Token.
+    webhookHmac:
+      type: apiKey
+      in: header
+      name: X-Signature-256
+      description: >
+        HMAC SHA-256 do corpo cru injetado pelo gateway de assinatura (F-19). Não é
+        sessão de usuário. Ver /api/webhooks/whatsapp.
+
+  # ─────────────── PARAMETERS reutilizáveis ───────────────
+  parameters:
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: { type: string }
+      description: Double-submit CSRF token em toda mutação (RN-081 · SEC-P0-12). Ausente/inválido → 403.
+    StepUpHeader:
+      name: X-Step-Up-Token
+      in: header
+      required: true
+      schema: { type: string }
+      description: Reautenticação recente (step-up) para export/delete (F-18). Ausente/inválido → 403.
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CursorQuery:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: [string, 'null'] }
+      description: Cursor opaco de paginação (F-24). Ausente = 1ª página.
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    WebhookSignature:
+      name: X-Signature-256
+      in: header
+      required: true
+      schema: { type: string }
+      description: 'sha256=<hex> do corpo cru (F-19).'
+    WebhookTimestamp:
+      name: X-Webhook-Timestamp
+      in: header
+      required: true
+      schema: { type: string }
+      description: Epoch ms; fora da janela (±5min) = replay rejeitado.
+    WebhookNonce:
+      name: X-Webhook-Nonce
+      in: header
+      required: true
+      schema: { type: string }
+      description: Nonce single-use anti-replay.
+
+  # ─────────────── RESPONSES padrão (erro genérico §0.2) ───────────────
+  responses:
+    BadRequest:
+      description: Corpo malformado / Zod estrutural (VALIDATION_ERROR)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    Unauthenticated:
+      description: Sem sessão válida (UNAUTHENTICATED)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    Forbidden:
+      description: CSRF/step-up ausente-inválido ou ação não autorizada (FORBIDDEN)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    NotFound:
+      description: Inexistente ou de outro tenant (BOLA→404 para não vazar existência)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    Conflict:
+      description: Conflito de idempotência / unique (CONFLICT) — mensagem genérica
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    Unprocessable:
+      description: Regra de negócio violada (VALIDATION_ERROR semântico ou QUOTA_EXCEEDED)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    RateLimited:
+      description: Rate-limit/lockout (RATE_LIMITED)
+      headers:
+        Retry-After: { schema: { type: integer }, description: Segundos até liberar (cooldown visível — F-21) }
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    ConsentRequired:
+      description: Consent ausente para dado sensível (CONSENT_REQUIRED) — front mostra prompt de consent (F-21)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+    Internal:
+      description: Erro interno genérico (INTERNAL)
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } }
+
+  # ─────────────── SCHEMAS ───────────────
+  schemas:
+
+    # ---- Envelope de erro (§0.2) + status semânticos (F-21) ----
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [VALIDATION_ERROR, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, CONFLICT,
+                     RATE_LIMITED, CONSENT_REQUIRED, QUOTA_EXCEEDED, INTERNAL]
+            message: { type: string, description: Genérica; nunca vaza stack/SQL/tabela/secret }
+            traceId: { type: string, description: Correlaciona com o log Pino server-side }
+
+    # ---- Enums (espelham o Prisma) ----
+    Plan: { type: string, enum: [RONIN, BUSHI, GUNDAN, BAKUFU] }
+    ConsentScope: { type: string, enum: [TERMS_BASIC, WHATSAPP, HEALTH_OURA, CALENDAR_GOOGLE] }
+    LegalBasis: { type: string, enum: [CONSENTIMENTO, EXECUCAO_CONTRATO] }
+    CheckinKind: { type: string, enum: [MORNING, EVENING, WEEKLY, HABIT] }
+    GoalStatus: { type: string, enum: [ACTIVE, PAUSED, DONE, ABANDONED] }
+    RecStatus: { type: string, enum: [PENDING, ACCEPTED, IGNORED] }
+    AreaKey:
+      type: string
+      enum: [saude, mente, carreira, financas, proposito, produtividade, relacionamentos, casa]
+      description: Allowlist fixa de 8 (RN-014)
+    HealthProvider: { type: string, enum: [oura, google_calendar] }
+    ConnectorKey: { type: string, enum: [whatsapp, oura, google_calendar] }
+    StatusTone: { type: string, enum: [green, yellow, blue, brand] }
+    TimeBlock: { type: string, enum: [MORNING, AFTERNOON, EVENING] }
+    HabitTodayStatus: { type: string, enum: [confirmed, pending, missed] }
+
+    # ---- Value objects reutilizados nos JOINS (F-10) ----
+    MentorRef:
+      type: object
+      additionalProperties: false
+      required: [agentKey, name]
+      properties:
+        agentKey: { type: string, description: slug estável (RN-021) — nunca o nome como chave }
+        name: { type: string }
+    StatusBadge:
+      type: object
+      additionalProperties: false
+      required: [tone, label]
+      properties:
+        tone: { $ref: '#/components/schemas/StatusTone' }
+        label: { type: string, example: 'Em dia' }
+    LifeAreaRef:
+      type: object
+      additionalProperties: false
+      required: [key, name, accent]
+      properties:
+        key: { $ref: '#/components/schemas/AreaKey' }
+        name: { type: string }
+        accent: { type: string, description: 'token de cor da área (catálogo global, [DECISÃO DA-6])' }
+
+    # ---- Health ----
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, degraded, down] }
+        checks:
+          type: object
+          properties:
+            postgres: { type: boolean }
+            redis: { type: boolean }
+            brain: { type: boolean }
+
+    # ---- Auth ----
+    SignupRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, name, birthDate, acceptedTermsVersion]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10, maxLength: 128 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        phoneE164: { type: string, description: 'opcional; resolução WhatsApp (RN-077)', pattern: '^\+[1-9]\d{6,14}$' }
+        birthDate: { type: string, format: date, description: 'ISO YYYY-MM-DD; gate ≥18 (RN-094)' }
+        acceptedTermsVersion: { type: string, minLength: 1 }
+    SignupResponse:
+      type: object
+      additionalProperties: false
+      required: [userId, status]
+      properties:
+        userId: { type: string, format: uuid }
+        status: { type: string, const: PENDING_VERIFICATION }
+    VerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: { type: string, description: código 6 dígitos ou token de verificação }
+    ResendResponse:
+      type: object
+      additionalProperties: false
+      required: [sent]
+      properties:
+        sent: { type: boolean, const: true }
+        cooldownSeconds: { type: integer, example: 60 }
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      required: [user]
+      properties:
+        user:
+          type: object
+          additionalProperties: false
+          required: [id, name, plan]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: [string, 'null'] }
+            plan: { $ref: '#/components/schemas/Plan' }
+    ForgotResponse:
+      type: object
+      additionalProperties: false
+      required: [sent]
+      properties:
+        sent: { type: boolean, const: true, description: sempre true (anti-enumeração) }
+    ResetRequest:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token: { type: string }
+        password: { type: string, minLength: 10, maxLength: 128 }
+
+    # ---- Me ----
+    Me:
+      type: object
+      additionalProperties: false
+      required: [id, name, email, plan, timezone, activeAreas, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: [string, 'null'] }
+        email: { type: string, format: email }
+        plan: { $ref: '#/components/schemas/Plan' }
+        timezone: { type: string, example: America/Sao_Paulo }
+        activeAreas:
+          type: array
+          items: { $ref: '#/components/schemas/AreaKey' }
+        phoneMasked: { type: [string, 'null'], description: 'phoneE164 mascarado, nunca cru' }
+        createdAt: { type: string, format: date-time }
+    ExportResponse:
+      type: object
+      additionalProperties: false
+      required: [status, downloadUrl, expiresAt]
+      properties:
+        status: { type: string, const: EXPORT_READY }
+        downloadUrl: { type: string, format: uri, description: link expirável (não inline — F-18) }
+        expiresAt: { type: string, format: date-time }
+
+    # ---- Consent ----
+    Consent:
+      type: object
+      additionalProperties: false
+      required: [scope, granted, version, ts]
+      properties:
+        scope: { $ref: '#/components/schemas/ConsentScope' }
+        granted: { type: boolean }
+        version: { type: string }
+        ts: { type: string, format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    ConsentCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [scope, granted, version, textHash]
+      properties:
+        scope: { $ref: '#/components/schemas/ConsentScope' }
+        granted: { type: boolean }
+        version: { type: string }
+        textHash: { type: string }
+        legalBasis:
+          $ref: '#/components/schemas/LegalBasis'
+          description: 'OPCIONAL (F-15); se ausente, derivado server-side por scope'
+    ConsentCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [consentId, scope, granted, ts]
+      properties:
+        consentId: { type: string, format: uuid }
+        scope: { $ref: '#/components/schemas/ConsentScope' }
+        granted: { type: boolean }
+        ts: { type: string, format: date-time }
+    OnboardingConsentRequest:
+      type: object
+      additionalProperties: false
+      required: [version, textHash]
+      description: alias de TERMS_BASIC (F-03); scope é fixado server-side
+      properties:
+        version: { type: string }
+        textHash: { type: string }
+
+    # ---- Onboarding ----
+    OnboardingStep:
+      type: string
+      enum: [TERMS, NAME, ROUTINE, AREAS, PROPOSAL]
+    OnboardingMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [step]
+      properties:
+        sessionId: { type: [string, 'null'], format: uuid }
+        step: { $ref: '#/components/schemas/OnboardingStep' }
+        text: { type: [string, 'null'], maxLength: 4000 }
+        payload: { type: [object, 'null'], additionalProperties: true }
+    OnboardingMessageResponse:
+      type: object
+      additionalProperties: false
+      required: [sessionId, nextStep, yumiSay, state]
+      properties:
+        sessionId: { type: string, format: uuid }
+        nextStep: { $ref: '#/components/schemas/OnboardingStep' }
+        yumiSay: { type: string }
+        options:
+          type: array
+          maxItems: 8
+          items: { type: string }
+          description: ≤8 (Hick, RN-090)
+        state: { type: object, additionalProperties: true, description: dados do step atual }
+    OnboardingState:
+      type: object
+      additionalProperties: false
+      required: [started]
+      properties:
+        started: { type: boolean }
+        sessionId: { type: [string, 'null'], format: uuid }
+        currentStep: { $ref: '#/components/schemas/OnboardingStep' }
+        termsAccepted: { type: boolean }
+        collected: { type: object, additionalProperties: true, description: nome/rotina/áreas já coletados }
+    OnboardingSummary:
+      type: object
+      additionalProperties: false
+      required: [plan, areas, mentors, pendingConsents]
+      properties:
+        plan:
+          type: object
+          additionalProperties: false
+          required: [tier, label, priceLabel]
+          properties:
+            tier: { $ref: '#/components/schemas/Plan' }
+            label: { type: string, example: RONIN }
+            priceLabel: { type: string, example: 'Grátis', description: 'tier REAL (RN-013), corrige "RONIN R$97"' }
+        areas:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, name, accent, mentor, specialists]
+            properties:
+              key: { $ref: '#/components/schemas/AreaKey' }
+              name: { type: string }
+              accent: { type: string }
+              mentor: { $ref: '#/components/schemas/MentorRef' }
+              specialists:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [agentKey, name, topic]
+                  properties:
+                    agentKey: { type: string }
+                    name: { type: string }
+                    topic: { type: string }
+        mentors:
+          type: array
+          items: { $ref: '#/components/schemas/MentorRef' }
+        pendingConsents:
+          type: array
+          items: { $ref: '#/components/schemas/ConsentScope' }
+          description: consents obrigatórios ainda não marcados (gate de ativação)
+    ActivateRequest:
+      type: object
+      additionalProperties: false
+      required: [sessionId, areas, consents]
+      properties:
+        sessionId: { type: string, format: uuid }
+        areas:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { $ref: '#/components/schemas/AreaKey' }
+        consents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [scope, version, textHash]
+            properties:
+              scope: { $ref: '#/components/schemas/ConsentScope' }
+              version: { type: string }
+              textHash: { type: string }
+    ActivateResponse:
+      type: object
+      additionalProperties: false
+      required: [activated, areas, mentors, firstCheckinScheduledAt]
+      properties:
+        activated: { type: boolean, const: true }
+        areas:
+          type: array
+          items: { $ref: '#/components/schemas/AreaKey' }
+        mentors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [agentKey, name, lifeAreaKey]
+            properties:
+              agentKey: { type: string }
+              name: { type: string }
+              lifeAreaKey: { $ref: '#/components/schemas/AreaKey' }
+        firstCheckinScheduledAt: { type: string, format: date-time, description: 07:30 tz do user (PENDING até M5) }
+
+    # ---- Areas (GET enriquecido — F-10) ----
+    AreaView:
+      type: object
+      additionalProperties: false
+      required: [key, name, active, accent, mentor]
+      properties:
+        key: { $ref: '#/components/schemas/AreaKey' }
+        name: { type: string }
+        active: { type: boolean }
+        accent: { type: string }
+        status: { $ref: '#/components/schemas/StatusBadge' }
+        mentor: { $ref: '#/components/schemas/MentorRef' }
+
+    # ---- Goals (GET com joins — F-10) ----
+    GoalView:
+      type: object
+      additionalProperties: false
+      required: [id, title, category, timeframe, progress, status, lifeArea, mentor, habitsLead]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        category: { type: string }
+        timeframe: { type: string, description: 4DX WIG (RN-027) }
+        targetDate: { type: [string, 'null'], format: date }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        status: { $ref: '#/components/schemas/GoalStatus' }
+        lifeArea: { $ref: '#/components/schemas/LifeAreaRef' }
+        mentor: { $ref: '#/components/schemas/MentorRef', description: sempre presente (RN-028 zero órfã) }
+        habitsLead:
+          type: array
+          maxItems: 3
+          description: até 3 hábitos-lead aninhados (RN-030) para o GoalCard §2.7
+          items: { $ref: '#/components/schemas/HabitLead' }
+        mentorStatusLine: { type: [string, 'null'], description: 1 linha de status do mentor (rodapé do card) }
+    HabitLead:
+      type: object
+      additionalProperties: false
+      required: [id, name, streak]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        streak: { type: integer, minimum: 0 }
+        cadence: { type: string }
+        weekProgressLabel: { type: [string, 'null'], example: '5/7' }
+    GoalCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [lifeAreaId, mentorId, title, category, timeframe]
+      properties:
+        lifeAreaId: { type: string, format: uuid }
+        mentorId: { type: string, format: uuid, description: NOT NULL (RN-028) }
+        title: { type: string }
+        category: { type: string }
+        timeframe: { type: string }
+        targetDate: { type: [string, 'null'], format: date }
+        progress: { type: integer, minimum: 0, maximum: 100, default: 0 }
+    GoalPatchRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title: { type: string }
+        category: { type: string }
+        timeframe: { type: string }
+        targetDate: { type: [string, 'null'], format: date }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        status: { $ref: '#/components/schemas/GoalStatus' }
+
+    # ---- Habits (GET enriquecido — F-10) ----
+    HabitView:
+      type: object
+      additionalProperties: false
+      required: [id, name, cadence, streak, lifeArea, todayStatus]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        cadence: { type: string }
+        streak: { type: integer, minimum: 0 }
+        lastDoneOn: { type: [string, 'null'], format: date }
+        goalId: { type: [string, 'null'], format: uuid }
+        lifeArea: { $ref: '#/components/schemas/LifeAreaRef' }
+        timeBlock: { $ref: '#/components/schemas/TimeBlock' }
+        todayStatus: { $ref: '#/components/schemas/HabitTodayStatus' }
+        source:
+          type: object
+          additionalProperties: false
+          required: [key, label]
+          properties:
+            key: { type: string, enum: [oura, calendar, checkin], description: fonte de confirmação }
+            label: { type: string, example: 'Oura' }
+            confirmedBy: { type: [string, 'null'], example: 'Oura confirmou via sleep_minutes' }
+    HabitCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [lifeAreaId, name, cadence]
+      properties:
+        lifeAreaId: { type: string, format: uuid }
+        goalId: { type: [string, 'null'], format: uuid }
+        name: { type: string }
+        cadence: { type: string }
+        sourceKey: { type: [string, 'null'], enum: [oura, calendar, checkin, null] }
+    HabitPatchRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string }
+        cadence: { type: string }
+        goalId: { type: [string, 'null'], format: uuid }
+        sourceKey: { type: [string, 'null'], enum: [oura, calendar, checkin, null] }
+
+    # ---- Habit history (F-11) ----
+    HabitHistory:
+      type: object
+      additionalProperties: false
+      required: [streak, maxStreak, byDay, byWeekday]
+      properties:
+        streak: { type: integer, minimum: 0, description: streak atual (StreakNumber §2.13) }
+        maxStreak: { type: integer, minimum: 0 }
+        byDay:
+          type: array
+          description: grid diário do StreakCalendar (§2.13)
+          items:
+            type: object
+            additionalProperties: false
+            required: [dayKey, tone]
+            properties:
+              dayKey: { type: string, format: date }
+              tone: { type: string, enum: [done, partial, today, empty] }
+        byWeekday:
+          type: array
+          description: WeeklyBars Seg–Dom (§2.14)
+          minItems: 7
+          maxItems: 7
+          items:
+            type: object
+            additionalProperties: false
+            required: [weekday, pct]
+            properties:
+              weekday: { type: string, enum: [MON, TUE, WED, THU, FRI, SAT, SUN] }
+              pct: { type: integer, minimum: 0, maximum: 100 }
+
+    # ---- Checkins ----
+    CheckinRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, done]
+      properties:
+        habitId: { type: [string, 'null'], format: uuid }
+        goalId: { type: [string, 'null'], format: uuid }
+        kind: { $ref: '#/components/schemas/CheckinKind' }
+        done: { type: boolean }
+        confirmedBySourceId: { type: [string, 'null'], format: uuid }
+        note: { type: [string, 'null'], maxLength: 500 }
+        dayKey: { type: [string, 'null'], format: date, description: 'default = hoje no tz do user' }
+    CheckinResponse:
+      type: object
+      additionalProperties: false
+      required: [checkinId, streak, idempotent]
+      properties:
+        checkinId: { type: string, format: uuid }
+        streak: { type: integer, minimum: 0 }
+        idempotent: { type: boolean, description: true quando já existia (200); false quando novo (201) }
+
+    # ---- Dashboard (F-06 · shape estendido) ----
+    Dashboard:
+      type: object
+      additionalProperties: false
+      required: [stats, areas, recommendations, goalsToday, habitsToday, feed]
+      properties:
+        stats:
+          type: object
+          additionalProperties: false
+          required: [activeAreas, goalsToday, habitsStreakMax]
+          properties:
+            activeAreas: { type: integer, minimum: 0 }
+            goalsToday: { type: integer, minimum: 0 }
+            habitsStreakMax: { type: integer, minimum: 0 }
+        areas:
+          type: array
+          description: '[F-06] grid de áreas com status por área (§3.8) — nunca null'
+          items: { $ref: '#/components/schemas/AreaView' }
+        recommendations:
+          type: array
+          description: '[F-06/F-05] fila do RecommendationCard §2.9 — [] se E8.T5 ainda não entrou'
+          items: { $ref: '#/components/schemas/Recommendation' }
+        goalsToday:
+          type: array
+          items: { $ref: '#/components/schemas/GoalView' }
+        habitsToday:
+          type: array
+          items: { $ref: '#/components/schemas/HabitView' }
+        feed:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityItem' }
+
+    # ---- Usage ----
+    Usage:
+      type: object
+      additionalProperties: false
+      required: [plan, actionsUsed, actionsQuota, period]
+      properties:
+        plan: { $ref: '#/components/schemas/Plan' }
+        actionsUsed: { type: integer, minimum: 0 }
+        actionsQuota: { type: [integer, 'null'], description: 'null = ilimitado (GUNDAN/BAKUFU)' }
+        period: { type: string, example: '2026-07' }
+
+    # ---- Connectors (F-04) ----
+    Connector:
+      type: object
+      additionalProperties: false
+      required: [key, kind, name, status]
+      properties:
+        key: { $ref: '#/components/schemas/ConnectorKey' }
+        kind: { type: string, enum: [WHATSAPP, OURA, GOOGLE_CALENDAR] }
+        name: { type: string }
+        status: { type: string, enum: [connected, disconnected, error, active] }
+        lastSync: { type: [string, 'null'], format: date-time }
+        requiresConsent: { $ref: '#/components/schemas/ConsentScope' }
+    ConnectResponse:
+      type: object
+      description: um dos dois formatos conforme o kind da fonte
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [authUrl]
+          properties:
+            authUrl: { type: string, format: uri, description: OAuth (oura/google_calendar) }
+        - type: object
+          additionalProperties: false
+          required: [pairing]
+          properties:
+            pairing: { $ref: '#/components/schemas/WhatsAppPairing' }
+
+    # ---- Recommendation (F-05 · [DECISÃO] MVP mínimo) ----
+    Recommendation:
+      type: object
+      additionalProperties: false
+      required: [id, mentor, text, status]
+      properties:
+        id: { type: string, format: uuid }
+        mentor: { $ref: '#/components/schemas/MentorRef' }
+        text: { type: string }
+        status: { $ref: '#/components/schemas/RecStatus' }
+        lifeAreaKey: { type: [string, 'null'] }
+
+    # ---- Activity (F-08) ----
+    ActivityItem:
+      type: object
+      additionalProperties: false
+      required: [id, ts, agentKey, description]
+      properties:
+        id: { type: string, format: uuid }
+        ts: { type: string, format: date-time }
+        agentKey: { type: string }
+        agentName: { type: [string, 'null'] }
+        description: { type: string }
+        lifeAreaKey: { type: [string, 'null'] }
+    ActivityPage:
+      type: object
+      additionalProperties: false
+      required: [data, nextCursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityItem' }
+        nextCursor: { type: [string, 'null'] }
+
+    # ---- Chat ----
+    ChatHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [data, nextCursor]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, role, content, ts]
+            properties:
+              id: { type: string, format: uuid }
+              role: { type: string, enum: [USER, AGENT, SYSTEM] }
+              agentKey: { type: [string, 'null'] }
+              content: { type: string }
+              ts: { type: string, format: date-time }
+        nextCursor: { type: [string, 'null'] }
+    SseFrame:
+      type: object
+      description: >
+        [F-23] Contrato de UM frame SSE. O stream emite N frames. Sequência típica:
+        stage(analyzing) → stage(data) → token* → stage(responding) → done.
+        Em falha: error (frame terminal). Reconexão: client reenvia com Last-Event-ID.
+      additionalProperties: false
+      required: [event, data]
+      properties:
+        event:
+          type: string
+          enum: [stage, token, done, error]
+        data:
+          oneOf:
+            - type: object
+              description: 'event=stage'
+              additionalProperties: false
+              required: [stage]
+              properties:
+                stage: { type: string, enum: [analyzing, data, responding, ready] }
+            - type: object
+              description: 'event=token'
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: { type: string }
+            - type: object
+              description: 'event=done'
+              additionalProperties: false
+              required: [messageId]
+              properties:
+                messageId: { type: string, format: uuid }
+                finishReason: { type: string, enum: [stop, length, guardrail] }
+            - type: object
+              description: 'event=error (terminal, mensagem amigável — nunca stack)'
+              additionalProperties: false
+              required: [code, message]
+              properties:
+                code: { type: string, enum: [LLM_UNAVAILABLE, RATE_LIMITED, CONSENT_REQUIRED, INTERNAL] }
+                message: { type: string }
+
+    # ---- WhatsApp pairing ----
+    WhatsAppPairing:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [qr, pairing_code] }
+        qrDataUrl: { type: [string, 'null'], description: data URL do QR (nunca token de instância — RN-080) }
+        pairingCode: { type: [string, 'null'] }
+        expiresAt: { type: [string, 'null'], format: date-time }
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FIM · API-CONTRACT-openapi-v1 · KTANA PF MVP Fatia 1
+# 45 operações · 40 paths · os 8 P0 (F-01,02,04,05,06,07,10,11) resolvidos.
+# ══════════════════════════════════════════════════════════════════════════════
