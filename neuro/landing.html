@@ -1,0 +1,152 @@
+<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>PRISMA — Inteligência para sua saúde mental | KTANA</title><meta name="description" content="PRISMA conversa com você, organiza os sinais da sua saúde mental e entrega um retrato claro — para você se entender e para o seu médico decidir melhor. Apoio à decisão clínica, nunca diagnóstico automático."><link rel="stylesheet" href="../shared.css"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Zen+Dots&display=swap" rel="stylesheet">
+<style>
+body{min-height:100vh;background:#F5F5F7;color:#1D1D1F;-webkit-font-smoothing:antialiased}
+a{text-decoration:none;color:inherit}
+.nav{position:fixed;top:0;left:0;right:0;z-index:50;height:48px;display:flex;align-items:center;justify-content:center;background:rgba(245,245,247,0.72);backdrop-filter:saturate(180%) blur(20px);border-bottom:0.5px solid rgba(0,0,0,0.06)}
+.nav-inner{width:100%;max-width:980px;padding:0 24px;display:flex;align-items:center;justify-content:space-between}
+.nav-logo{font-family:'Zen Dots',cursive;font-size:14px;color:#D70030}
+.nav-links{display:flex;align-items:center;gap:24px}
+.nav-links a{font-family:'Inter',sans-serif;font-size:12px;color:#1D1D1F;opacity:0.5}
+.nav-links a:hover{opacity:1}
+.nav-cta{font-family:'Inter',sans-serif;font-size:11px;font-weight:500;color:#F5F5F7!important;background:#1D1D1F;padding:6px 14px;border-radius:980px;opacity:1!important}
+.hero{min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px}
+.hero-tag{display:inline-flex;align-items:center;gap:8px;font-family:'Inter',sans-serif;font-size:12px;color:#86868B;margin-bottom:28px;opacity:0;animation:fadeUp 0.8s 0.2s forwards}
+.hero-tag::before{content:'';width:5px;height:5px;border-radius:50%;background:#D70030}
+.hero h1{font-family:'Zen Dots',cursive;font-size:clamp(36px,7vw,76px);font-weight:400;line-height:1.08;margin-bottom:24px;opacity:0;animation:fadeUp 0.8s 0.35s forwards}
+.hero p{font-family:'Inter',sans-serif;font-size:clamp(16px,2vw,20px);line-height:1.6;color:#86868B;max-width:520px;margin-bottom:44px;opacity:0;animation:fadeUp 0.8s 0.5s forwards}
+.hero-btn{font-family:'Inter',sans-serif;display:inline-block;padding:14px 28px;border-radius:980px;font-size:15px;font-weight:500;opacity:0;animation:fadeUp 0.8s 0.65s forwards}
+.btn-primary{background:#1D1D1F;color:#F5F5F7}
+.btn-secondary{background:transparent;color:#1D1D1F;border:1px solid rgba(0,0,0,0.12);margin-left:12px}
+@keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+.s{padding:120px 24px;max-width:980px;margin:0 auto}
+.s-center{text-align:center;display:flex;flex-direction:column;align-items:center}
+.s-label{font-family:'Inter',sans-serif;font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#86868B;margin-bottom:12px}
+.s-headline{font-family:'Zen Dots',cursive;font-size:clamp(28px,4vw,44px);font-weight:400;line-height:1.15;color:#1D1D1F;margin-bottom:16px}
+.s-sub{font-family:'Inter',sans-serif;font-size:17px;line-height:1.65;color:#86868B;max-width:540px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:56px;width:100%}
+.step{background:#FFF;border-radius:20px;padding:32px 26px;text-align:left;transition:box-shadow 0.3s}
+.step:hover{box-shadow:0 8px 40px rgba(0,0,0,0.06)}
+.step .n{font-family:'Zen Dots',cursive;font-size:13px;color:#D70030;margin-bottom:16px}
+.step h3{font-family:'Inter',sans-serif;font-size:17px;font-weight:600;color:#1D1D1F;margin-bottom:8px}
+.step p{font-family:'Inter',sans-serif;font-size:14px;color:#86868B;line-height:1.55}
+.duo{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:56px;width:100%}
+.impact{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:56px;width:100%}
+.impact-card{background:#FFF;border-radius:20px;padding:32px 26px;text-align:left}
+.impact-card .big{font-family:'Zen Dots',cursive;font-size:32px;color:#D70030;line-height:1;margin-bottom:14px}
+.impact-card h3{font-family:'Inter',sans-serif;font-size:16px;font-weight:600;color:#1D1D1F;margin-bottom:8px}
+.impact-card p{font-family:'Inter',sans-serif;font-size:14px;color:#86868B;line-height:1.55}
+.duo-card{background:#FFF;border-radius:20px;padding:36px 30px;text-align:left}
+.duo-card .tag{font-family:'Inter',sans-serif;font-size:11px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:#D70030;margin-bottom:16px}
+.duo-card h3{font-family:'Zen Dots',cursive;font-size:20px;font-weight:400;color:#1D1D1F;margin-bottom:14px;line-height:1.2}
+.duo-card ul{list-style:none;padding:0;margin:0}
+.duo-card li{font-family:'Inter',sans-serif;font-size:15px;color:#4A4A4A;line-height:1.5;padding:8px 0 8px 26px;position:relative}
+.duo-card li::before{content:'';position:absolute;left:0;top:15px;width:6px;height:6px;border-radius:50%;background:#D70030}
+.pillars{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:56px;width:100%}
+.pillar{background:#FFF;border-radius:20px;padding:28px 22px;text-align:center;transition:box-shadow 0.3s}
+.pillar:hover{box-shadow:0 8px 40px rgba(0,0,0,0.06)}
+.pillar .icon{color:#D70030;margin-bottom:14px;display:flex;justify-content:center}
+.pillar h3{font-family:'Inter',sans-serif;font-size:15px;font-weight:600;color:#1D1D1F;margin-bottom:6px}
+.pillar p{font-family:'Inter',sans-serif;font-size:12.5px;color:#86868B;line-height:1.45}
+.quote{max-width:720px;margin:0 auto;text-align:center}
+.quote p{font-family:'Zen Dots',cursive;font-size:clamp(22px,3.2vw,34px);font-weight:400;line-height:1.3;color:#1D1D1F}
+.cta{text-align:center;padding:160px 24px}
+.cta h2{font-family:'Zen Dots',cursive;font-size:clamp(28px,5vw,52px);font-weight:400;line-height:1.12;color:#1D1D1F;margin-bottom:16px}
+.cta p{font-family:'Inter',sans-serif;font-size:17px;color:#86868B;margin-bottom:40px}
+.footer{padding:40px 24px;border-top:0.5px solid rgba(0,0,0,0.08);text-align:center}
+.footer-links{display:flex;gap:16px;justify-content:center;margin-bottom:16px;flex-wrap:wrap}
+.footer-links a{font-family:'Inter',sans-serif;font-size:11px;color:#AEAEB2}
+.footer p{font-family:'Inter',sans-serif;font-size:11px;color:#AEAEB2}
+.footer-disclaimer{font-family:'Inter',sans-serif;font-size:11.5px;color:#8A8A8E;max-width:640px;margin:12px auto 0;line-height:1.6}
+@media(max-width:768px){.steps,.pillars{grid-template-columns:1fr}.duo{grid-template-columns:1fr}.s{padding:80px 24px}.nav-links a:not(.nav-cta){display:none}}
+</style></head>
+<body>
+<nav class="nav"><div class="nav-inner"><a href="landing.html" class="nav-logo">KTANA</a><div class="nav-links"><a href="#como">Como funciona</a><a href="#profissionais">Para profissionais</a><a href="#comecar" class="nav-cta">Começar</a></div></div></nav>
+
+<section class="hero">
+<p class="hero-tag">Saúde mental de alta performance · cuidado de vida</p>
+<h1>Entenda<br>a sua mente.</h1>
+<p>PRISMA é a inteligência que conversa com você, organiza os sinais da sua saúde mental e entrega um retrato claro — para você se entender e para o seu médico decidir melhor.</p>
+<div><a href="#comecar" class="hero-btn btn-primary">Começar agora</a><a href="#como" class="hero-btn btn-secondary">Como funciona</a></div>
+</section>
+
+<section class="s s-center" id="conceito">
+<p class="s-label">O conceito</p>
+<h2 class="s-headline">Talvez você seja neurodivergente<br>— e ainda não saiba.</h2>
+<p class="s-sub">Muita gente passa a vida achando que o problema é falta de esforço. Não é. Quando a mente funciona de um jeito diferente e ninguém te explica, o cotidiano, o estresse e a falta de informação viram um peso silencioso — sobre você e sobre quem te ama. Entender muda tudo. Um cérebro saudável é a base de uma vida inteira.</p>
+<div class="impact">
+<div class="impact-card"><div class="big">−</div><h3>Menos sofrimento</h3><p>Anos de culpa, ansiedade e conflitos vêm de não entender como a própria mente funciona. Clareza alivia — a pessoa e a família inteira.</p></div>
+<div class="impact-card"><div class="big">+</div><h3>Mais performance</h3><p>Quando você entende seus gatilhos e forças, o estudo, o trabalho e os vínculos ganham. Cérebro cuidado rende — em todas as áreas da vida.</p></div>
+<div class="impact-card"><div class="big">=</div><h3>Clareza real</h3><p>Enxergar como o dia a dia e o estresse afetam sua mente é o primeiro passo para decidir melhor — com você e com o seu médico.</p></div>
+</div>
+</section>
+
+<section class="s s-center" id="como">
+<p class="s-label">Como funciona</p>
+<h2 class="s-headline">Uma conversa.<br>Não um formulário.</h2>
+<p class="s-sub">Nada de perguntas robóticas e botões. A inteligência conduz no seu ritmo — pelo WhatsApp ou pela web.</p>
+<div class="steps">
+<div class="step"><div class="n">01</div><h3>Você conversa</h3><p>Em linguagem natural, no seu tempo. A IA escuta, entende e se adapta ao seu jeito — texto ou áudio, quando e como for confortável pra você.</p></div>
+<div class="step"><div class="n">02</div><h3>A evidência se organiza</h3><p>O PRISMA reúne o que você conta, o olhar de quem convive com você e seus exames — e cruza tudo com critérios clínicos validados.</p></div>
+<div class="step"><div class="n">03</div><h3>Um retrato claro</h3><p>Você recebe um panorama que faz sentido — e leva ao profissional de saúde um material estruturado, pronto para uma decisão mais rápida e precisa.</p></div>
+</div>
+</section>
+
+<section class="s s-center" id="profissionais">
+<p class="s-label">Para você, sua família e seu médico</p>
+<h2 class="s-headline">A mesma inteligência,<br>por inteiro no cuidado.</h2>
+<div class="duo">
+<div class="duo-card">
+<div class="tag">Para você</div>
+<h3>Se entender,<br>com gentileza.</h3>
+<ul>
+<li>Talvez você seja neurodivergente e ainda não saiba — aqui é seguro descobrir</li>
+<li>Uma conversa que respeita seu ritmo e seu estado emocional</li>
+<li>Sem rótulo, sem susto, sem julgamento — só clareza sobre quem você é</li>
+</ul>
+</div>
+<div class="duo-card">
+<div class="tag">Para a família</div>
+<h3>Entender é<br>parar de brigar.</h3>
+<ul>
+<li>Compreender o que acontece na mente de quem você ama alivia a casa toda</li>
+<li>Menos conflito e culpa, mais paciência e estratégias que funcionam</li>
+<li>Um caminho concreto de cuidado — inclusive acesso a serviços gratuitos</li>
+</ul>
+</div>
+<div class="duo-card">
+<div class="tag">Para o médico</div>
+<h3>Mais tempo,<br>mais precisão.</h3>
+<ul>
+<li>Uma anamnese estruturada e triangulada chega pronta à consulta</li>
+<li>Ganho de tempo real: menos coleta manual, mais decisão clínica</li>
+<li>Apoio a um diagnóstico mais assertivo — que permanece ato do médico</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="s s-center" id="pilares">
+<p class="s-label">Por que PRISMA</p>
+<h2 class="s-headline">Integração que cuida.</h2>
+<div class="pillars">
+<div class="pillar"><div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div><h3>Alta performance</h3><p>Mente cuidada é a base para viver e produzir melhor</p></div>
+<div class="pillar"><div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg></div><h3>Apoio ao diagnóstico</h3><p>Evidência organizada que ajuda o médico a decidir</p></div>
+<div class="pillar"><div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg></div><h3>Acesso pra todos</h3><p>Quem não pode pagar é encaminhado a serviços gratuitos</p></div>
+<div class="pillar"><div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div><h3>Privado por design</h3><p>Dados sensíveis protegidos sob LGPD, tratados no Brasil</p></div>
+</div>
+</section>
+
+<section class="s"><div class="quote"><p>Você não precisa ter todas as respostas.<br>Só precisa começar a se entender.</p></div></section>
+
+<section class="cta" id="comecar">
+<h2>Comece pela sua mente.</h2>
+<p>Uma conversa. No seu ritmo. Pelo WhatsApp ou pela web.</p>
+<a href="#" class="hero-btn btn-primary">Começar agora</a>
+</section>
+
+<footer class="footer">
+<div class="footer-links"><a href="../legal/terms.html">Termos</a><a href="../legal/privacy.html">Privacidade</a><a href="../legal/lgpd.html">LGPD</a><a href="mailto:contato@ktana.ai">Contato</a></div>
+<p>&copy; 2026 KTANA · PRISMA. Inteligência para a saúde mental.</p>
+<p class="footer-disclaimer">O PRISMA é uma ferramenta de <strong>apoio à decisão</strong> e autoconhecimento. <strong>Não realiza diagnóstico</strong> — o diagnóstico é ato exclusivo de profissional de saúde habilitado — e não substitui avaliação, acompanhamento ou tratamento médico ou psicológico. As análises são baseadas em inteligência artificial e critérios clínicos de referência, com dados sensíveis tratados conforme a LGPD. Em situação de crise ou risco à vida, ligue <strong>188 (CVV)</strong> ou procure a emergência mais próxima.</p>
+</footer>
+</body></html>
